@@ -250,3 +250,52 @@ def natural_cubic_spline_eval(x_knots: np.ndarray, y_knots: np.ndarray, x_query:
             + (yk[seg + 1] - M[seg + 1] * (hi**2) / 6.0) * (b / hi)
         )
     return yq
+
+if __name__ == "__main__":
+    seed_gains = (0.8, 4.0, 0.01)
+    delta, m_c, m_f = derive_resolution_delta(seed_gains, h_coarse=2e-4, h_fine=1e-4)
+    print(f"Derived delta = {delta:.3e} s (h=2e-4 t_s={m_c['t_s']}, h=1e-4 t_s={m_f['t_s']})")
+
+    best_coarse, _ = coarse_grid_search(
+        kp_grid=np.linspace(0.3, 1.5, 4),
+        ki_grid=np.linspace(1.0, 8.0, 4),
+        kd_grid=np.linspace(0.0, 0.03, 3),
+        h=2e-4,
+        delta=delta,
+    )
+    print("Coarse grid best:", best_coarse)
+
+    x_opt, ev_opt, hist = hooke_jeeves_search(
+        best_coarse["gains"],
+        step_init=(0.15, 0.5, 0.005),
+        h=1e-4,
+        delta=delta,
+        max_iter=80,
+    )
+    print("Hooke-Jeeves best gains:", x_opt, "metrics:", ev_opt)
+
+    # Sweep Kp over >= 40 points around optimal gains for regression & spline check
+    kp_sweep = np.linspace(max(0.05, x_opt[0] * 0.5), x_opt[0] * 1.5, 45)
+    ts_sweep = []
+    for kp_val in kp_sweep:
+        ev = evaluate_design((kp_val, x_opt[1], x_opt[2]), h=2e-4, delta=delta)
+        ts_sweep.append(ev["t_s"])
+    ts_sweep = np.array(ts_sweep)
+
+    kp_norm = (kp_sweep - np.mean(kp_sweep)) / np.std(kp_sweep)
+    best_deg, cv_scores = loocv_poly(kp_norm, ts_sweep, max_deg=6)
+    beta_best, V_mat = fit_poly_qr(kp_norm, ts_sweep, best_deg)
+    print(f"LOOCV selected degree = {best_deg}, cond(V) = {np.linalg.cond(V_mat):.2e}")
+
+    # [VERIFICATION] Compare against NumPy/SciPy reference routines
+    np_poly_ref = np.polyfit(kp_norm, ts_sweep, best_deg)
+    print("[VERIFICATION - np.polyfit] max coeff diff:", np.max(np.abs(beta_best - np_poly_ref)))
+
+    try:
+        from scipy.interpolate import CubicSpline
+
+        cs_ref = CubicSpline(kp_sweep, ts_sweep, bc_type="natural")
+        custom_cs = natural_cubic_spline_eval(kp_sweep, ts_sweep, kp_sweep)
+        print("[VERIFICATION - CubicSpline] max diff:", np.max(np.abs(custom_cs - cs_ref(kp_sweep))))
+    except ImportError:
+        print("[VERIFICATION] scipy not installed; skipping CubicSpline check.")
