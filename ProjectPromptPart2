@@ -92,3 +92,88 @@ def coarse_grid_search(kp_grid, ki_grid, kd_grid, h=2e-4, p=PARAMS, delta=1e-3):
                 if best is None or entry["penalized_cost"] < best["penalized_cost"]:
                     best = entry
     return best, results
+
+def hooke_jeeves_search(
+    x0,
+    step_init=(0.2, 0.5, 0.005),
+    step_min=1e-4,
+    alpha=2.0,
+    h=1e-4,
+    p=PARAMS,
+    delta=1e-3,
+    max_iter=200,
+):
+    """Derivative-free Hooke-Jeeves pattern search implemented with NumPy."""
+    base = np.array(x0, dtype=float)
+    step = np.array(step_init, dtype=float)
+    best_eval = evaluate_design(base, h=h, p=p, delta=delta)
+    best_val = best_eval["penalized_cost"]
+    history = [(0, base.copy(), best_val, best_eval["feasible"])]
+
+    def exploratory_move(pt, cur_val, cur_step):
+        improved_pt = pt.copy()
+        cur_best = cur_val
+        cur_ev = None
+        any_improved = False
+        for dim in range(len(pt)):
+            for direction in (1.0, -1.0):
+                cand = improved_pt.copy()
+                cand[dim] = max(0.0, cand[dim] + direction * cur_step[dim])
+                if dim == 1 and cand[dim] <= 1e-6:
+                    cand[dim] = 1e-6
+                ev = evaluate_design(cand, h=h, p=p, delta=delta)
+                if ev["penalized_cost"] < cur_best:
+                    cur_best = ev["penalized_cost"]
+                    improved_pt = cand
+                    cur_ev = ev
+                    any_improved = True
+        return improved_pt, cur_best, cur_ev, any_improved
+
+    for it in range(1, max_iter + 1):
+        exp_pt, exp_val, exp_ev, moved = exploratory_move(base, best_val, step)
+        if moved:
+            # Pattern move along (exp_pt - base)
+            pattern_pt = np.maximum(0.0, exp_pt + alpha * (exp_pt - base))
+            if pattern_pt[1] <= 1e-6:
+                pattern_pt[1] = 1e-6
+            pat_exp_pt, pat_val, pat_ev, _ = exploratory_move(pattern_pt, best_val, step)
+            if pat_val < exp_val and pat_ev is not None:
+                base, best_val, best_eval = pat_exp_pt, pat_val, pat_ev
+            else:
+                base, best_val, best_eval = exp_pt, exp_val, exp_ev
+        else:
+            if np.max(step) < step_min:
+                break
+            step = 0.5 * step
+
+        history.append((it, base.copy(), best_val, best_eval["feasible"]))
+
+    return base, best_eval, history
+
+
+def qr_householder(A: np.ndarray):
+    """Custom Householder QR factorization: A = Q @ R (NumPy)."""
+    A = np.array(A, dtype=float, copy=True)
+    m, n = A.shape
+    Q = np.eye(m, dtype=float)
+    R = A.copy()
+
+    for k in range(min(m, n)):
+        x = R[k:, k]
+        norm_x = np.linalg.norm(x)
+        if norm_x == 0.0:
+            continue
+        sign = 1.0 if x[0] >= 0.0 else -1.0
+        v = x.copy()
+        v[0] += sign * norm_x
+        v_norm = np.linalg.norm(v)
+        if v_norm == 0.0:
+            continue
+        v /= v_norm
+
+        # Apply I - 2 v v^T to R[k:, k:]
+        R[k:, k:] -= 2.0 * np.outer(v, v @ R[k:, k:])
+        # Accumulate Q[:, k:] <- Q[:, k:] (I - 2 v v^T)
+        Q[:, k:] -= 2.0 * np.outer(Q[:, k:] @ v, v)
+
+    return Q, R
