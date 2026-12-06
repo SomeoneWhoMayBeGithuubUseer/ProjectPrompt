@@ -177,3 +177,76 @@ def qr_householder(A: np.ndarray):
         Q[:, k:] -= 2.0 * np.outer(Q[:, k:] @ v, v)
 
     return Q, R
+
+def fit_poly_qr(x_vals: np.ndarray, y_vals: np.ndarray, degree: int):
+    """Fits polynomial of given degree via custom Householder QR + back-substitution."""
+    x = np.asarray(x_vals, dtype=float)
+    y = np.asarray(y_vals, dtype=float)
+    V = np.vander(x, N=degree + 1, increasing=False)  # [x^d, ..., x, 1]
+    Q, R = qr_householder(V)
+    n_cols = degree + 1
+    R1 = R[:n_cols, :n_cols]
+    qty = (Q.T @ y)[:n_cols]
+
+    # Back substitution for upper triangular R1 * beta = qty
+    beta = np.zeros(n_cols, dtype=float)
+    for i in range(n_cols - 1, -1, -1):
+        beta[i] = (qty[i] - np.dot(R1[i, i + 1 :], beta[i + 1 :])) / R1[i, i]
+    return beta, V
+
+
+def loocv_poly(x_vals: np.ndarray, y_vals: np.ndarray, max_deg: int = 8):
+    """Leave-One-Out Cross-Validation for polynomial degree selection."""
+    x = np.asarray(x_vals, dtype=float)
+    y = np.asarray(y_vals, dtype=float)
+    n = len(x)
+    cv_mse = {}
+    for d in range(1, min(max_deg, n - 2) + 1):
+        sq_errs = []
+        for i in range(n):
+            x_tr = np.delete(x, i)
+            y_tr = np.delete(y, i)
+            beta, _ = fit_poly_qr(x_tr, y_tr, d)
+            y_hat_i = float(np.polyval(beta, x[i]))
+            sq_errs.append((y[i] - y_hat_i) ** 2)
+        cv_mse[d] = float(np.mean(sq_errs))
+    best_d = min(cv_mse, key=cv_mse.get)
+    return best_d, cv_mse
+
+
+def natural_cubic_spline_eval(x_knots: np.ndarray, y_knots: np.ndarray, x_query: np.ndarray):
+    """Custom natural cubic spline (second derivatives = 0 at endpoints) using solve_linear_pp."""
+    xk = np.asarray(x_knots, dtype=float)
+    yk = np.asarray(y_knots, dtype=float)
+    n = len(xk)
+    h = np.diff(xk)
+
+    # Tridiagonal system for interior second derivatives M[1:-1]
+    M = np.zeros(n, dtype=float)
+    if n > 2:
+        A_sys = np.zeros((n - 2, n - 2), dtype=float)
+        rhs = np.zeros(n - 2, dtype=float)
+        for i in range(1, n - 1):
+            row = i - 1
+            A_sys[row, row] = (h[i - 1] + h[i]) / 3.0
+            if row > 0:
+                A_sys[row, row - 1] = h[i - 1] / 6.0
+            if row < n - 3:
+                A_sys[row, row + 1] = h[i] / 6.0
+            rhs[row] = (yk[i + 1] - yk[i]) / h[i] - (yk[i] - yk[i - 1]) / h[i - 1]
+        M[1:-1] = solve_linear_pp(A_sys, rhs)
+
+    xq = np.asarray(x_query, dtype=float)
+    yq = np.zeros_like(xq, dtype=float)
+    for idx, val in enumerate(xq):
+        seg = int(np.clip(np.searchsorted(xk, val, side="right") - 1, 0, n - 2))
+        hi = h[seg]
+        a = xk[seg + 1] - val
+        b = val - xk[seg]
+        yq[idx] = (
+            M[seg] * (a**3) / (6.0 * hi)
+            + M[seg + 1] * (b**3) / (6.0 * hi)
+            + (yk[seg] - M[seg] * (hi**2) / 6.0) * (a / hi)
+            + (yk[seg + 1] - M[seg + 1] * (hi**2) / 6.0) * (b / hi)
+        )
+    return yq
