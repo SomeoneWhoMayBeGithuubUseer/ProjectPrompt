@@ -24,3 +24,71 @@ def derive_resolution_delta(gains, h_coarse=2e-4, h_fine=1e-4, p=PARAMS):
     else:
         delta = 1e-3
     return float(delta), m_c, m_f
+
+def evaluate_design(gains, h=1e-4, p=PARAMS, delta=1e-3):
+    """Evaluates constraints and penalized objective for candidate gains (Kp, Ki, Kd)."""
+    Kp, Ki, Kd = gains
+    if Kp < 0.0 or Kd < 0.0 or Ki <= 0.0:
+        return {
+            "feasible": False,
+            "penalized_cost": 1e9 + abs(min(0.0, Kp)) + abs(min(0.0, Kd)) + max(0.0, -Ki + 1e-9),
+            "t_s": np.inf,
+            "pct_os": np.inf,
+            "speed_dip_pct": np.inf,
+            "ss_err_pct": np.inf,
+        }
+
+    t, X = integrate_rk4((Kp, Ki, Kd), h=h, p=p)
+    omega = X[:, 1]
+    if not np.all(np.isfinite(omega)) or np.max(np.abs(omega)) > 5.0 * p["omega_ref"]:
+        return {
+            "feasible": False,
+            "penalized_cost": 1e8,
+            "t_s": np.inf,
+            "pct_os": np.inf,
+            "speed_dip_pct": np.inf,
+            "ss_err_pct": np.inf,
+        }
+
+    met = extract_metrics(t, X, p)
+    t_s = met["t_s"] if met["t_s"] is not None else p["t_L"]
+
+    # Constraint violations (g_j <= 0 is feasible)
+    v_os = max(0.0, met["pct_os"] - 0.5)
+    v_dip = max(0.0, met["speed_dip_pct"] - 0.9)
+    v_ss = max(0.0, met["ss_err_pct"] - 1.0)
+    v_settle = 1.0 if met["t_s"] is None else 0.0
+
+    feasible = (v_os == 0.0) and (v_dip == 0.0) and (v_ss == 0.0) and (v_settle == 0.0)
+
+    # Quantize t_s to resolution delta so lower %OS acts as secondary tie-breaker within delta
+    t_s_eff = delta * np.floor(t_s / delta + 1e-12)
+    tie_breaker = 1e-3 * met["pct_os"]
+
+    rho = 1e4
+    penalty = rho * (v_os**2 + v_dip**2 + v_ss**2 + v_settle**2)
+    cost = t_s_eff + tie_breaker + penalty
+
+    return {
+        "feasible": feasible,
+        "penalized_cost": float(cost),
+        "t_s": float(t_s),
+        "pct_os": float(met["pct_os"]),
+        "speed_dip_pct": float(met["speed_dip_pct"]),
+        "ss_err_pct": float(met["ss_err_pct"]),
+    }
+
+
+def coarse_grid_search(kp_grid, ki_grid, kd_grid, h=2e-4, p=PARAMS, delta=1e-3):
+    """Coarse global exploration over (Kp, Ki, Kd)."""
+    results = []
+    best = None
+    for kp in kp_grid:
+        for ki in ki_grid:
+            for kd in kd_grid:
+                res = evaluate_design((kp, ki, kd), h=h, p=p, delta=delta)
+                entry = {"gains": (float(kp), float(ki), float(kd)), **res}
+                results.append(entry)
+                if best is None or entry["penalized_cost"] < best["penalized_cost"]:
+                    best = entry
+    return best, results
