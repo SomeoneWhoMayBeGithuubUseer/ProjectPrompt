@@ -1,0 +1,26 @@
+import numpy as np
+
+from ProjectPrompt import (
+    PARAMS,
+    integrate_rk4,
+    integrate_backward_euler,
+    solve_linear_pp,
+    extract_metrics,
+)
+
+
+def derive_resolution_delta(gains, h_coarse=2e-4, h_fine=1e-4, p=PARAMS):
+    """Derives non-arbitrary tie-break resolution delta from two-grid settling-time convergence."""
+    t_c, X_c = integrate_rk4(gains, h=h_coarse, p=p)
+    t_f, X_f = integrate_rk4(gains, h=h_fine, p=p)
+    m_c = extract_metrics(t_c, X_c, p)
+    m_f = extract_metrics(t_f, X_f, p)
+
+    if m_c["t_s"] is not None and m_f["t_s"] is not None:
+        # Conservative estimate combining Richardson-like step difference and interpolation half-step
+        grid_diff = abs(m_c["t_s"] - m_f["t_s"])
+        interp_unc = max(m_f["t_s_unc_est"], 0.5 * h_fine)
+        delta = max(2.0 * grid_diff, 2.0 * interp_unc, 1e-4)
+    else:
+        delta = 1e-3
+    return float(delta), m_c, m_f
